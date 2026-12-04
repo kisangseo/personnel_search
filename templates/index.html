@@ -10,6 +10,9 @@
     {% endfor %}
   {%- endmacro %}
   <h1>Personnel</h1>
+  {% for message in get_flashed_messages() %}
+    <p class="notice" role="status">{{ message }}</p>
+  {% endfor %}
   {% if db_error %}<p class="notice error" role="alert"><strong>Database connection error:</strong> {{ db_error }}</p>{% endif %}
   {% if import_result %}<p class="notice" role="status"><strong>{{ import_result }}</strong></p>{% endif %}
 
@@ -157,6 +160,16 @@
               <button type="button" class="member-edit" data-url="{{ url_for('edit_member', employee_id=m.employee_id) }}">Edit</button>
               <div class="member-editor" hidden></div>
               <p class="member-edit-error" role="alert" hidden></p>
+            {% endif %}
+            {% if is_admin %}
+              <details>
+                <summary>Delete person</summary>
+                <form class="form-row" method="post" action="{{ url_for('delete_member', employee_id=m.employee_id) }}">
+                  <input type="hidden" name="csrf_token" value="{{ session.csrf_token }}">
+                  <p>Remove {{ m.name or m.employee_id }} from Personnel? Inventory history will be preserved.</p>
+                  <button type="submit">Confirm deletion</button>
+                </form>
+              </details>
             {% endif %}
             <h3>Issued equipment</h3>
             {% if equipment_history is none %}

@@ -151,13 +151,13 @@ def group_stock(devices):
 def issue_device(db, area, device_id, recipient_id, issuer_id):
     cursor = db.cursor()
     recipient = cursor.execute("""
-        SELECT division FROM dbo.agency_members
-        WHERE employee_id = ? AND NULLIF(LTRIM(RTRIM(name)), '') IS NOT NULL
+        SELECT division FROM dbo.agency_members WITH (HOLDLOCK)
+        WHERE employee_id = ? AND deleted_at IS NULL AND NULLIF(LTRIM(RTRIM(name)), '') IS NOT NULL
           AND COALESCE(status, '') <> 'Inactive'
     """, recipient_id).fetchone()
     issuers = inventory_issuers(cursor.execute("""
         SELECT employee_id, name FROM dbo.agency_members
-        WHERE NULLIF(LTRIM(RTRIM(name)), '') IS NOT NULL
+        WHERE deleted_at IS NULL AND NULLIF(LTRIM(RTRIM(name)), '') IS NOT NULL
           AND COALESCE(status, '') <> 'Inactive'
     """).fetchall())
     issuer = issuers.get(issuer_id)
@@ -247,8 +247,8 @@ def add_quartermaster_stock(db, variant_id, quantity):
 def assign_quartermaster_stock(db, variant_id, quantity, employee_id, issued_by):
     cursor = db.cursor()
     member = cursor.execute("""
-        SELECT division FROM dbo.agency_members
-        WHERE employee_id = ?
+        SELECT division FROM dbo.agency_members WITH (HOLDLOCK)
+        WHERE employee_id = ? AND deleted_at IS NULL
     """, employee_id).fetchone()
     if member is None:
         raise ValueError("Select a person from the roster.")

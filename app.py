@@ -12,7 +12,7 @@ from typing import Any
 
 import openpyxl
 import pyodbc
-from flask import Flask, abort, g, jsonify, redirect, render_template, request, session, url_for
+from flask import Flask, abort, flash, g, jsonify, redirect, render_template, request, session, url_for
 
 import inventory
 import tech_import
@@ -81,9 +81,14 @@ def can_edit():
     return bool(account and (account.permission or "").strip().lower() in {"admin", "edit"})
 
 
+def is_admin():
+    account = g.get("account")
+    return bool(account and (account.permission or "").strip().lower() == "admin")
+
+
 @app.context_processor
 def portal_permissions():
-    return {"can_edit": can_edit(), "account": g.get("account")}
+    return {"can_edit": can_edit(), "is_admin": is_admin(), "account": g.get("account")}
 
 
 @app.after_request
@@ -290,6 +295,7 @@ def initialize_database(db: Any) -> None:
         "IF COL_LENGTH('dbo.agency_members','radio_id') IS NULL ALTER TABLE dbo.agency_members ADD radio_id NVARCHAR(50) NULL;",
         "IF COL_LENGTH('dbo.agency_members','race') IS NULL ALTER TABLE dbo.agency_members ADD race NVARCHAR(50) NULL;",
         "IF COL_LENGTH('dbo.agency_members','sex') IS NULL ALTER TABLE dbo.agency_members ADD sex NVARCHAR(20) NULL;",
+        "IF COL_LENGTH('dbo.agency_members','deleted_at') IS NULL ALTER TABLE dbo.agency_members ADD deleted_at DATETIME2 NULL;",
         "IF COL_LENGTH('dbo.agency_members','notes') IS NULL ALTER TABLE dbo.agency_members ADD notes NVARCHAR(MAX) NULL;",
     ]:
         cursor.execute(stmt)
@@ -400,7 +406,7 @@ def ingest_csv_stream(db: Any, csv_stream: io.TextIOBase, source_name: str) -> t
 
 def fetch_members(db: Any, search_name: str = "", search_division: str = "", search_radio_id: str = ""):
     cursor = db.cursor()
-    where_clauses = []
+    where_clauses = ["deleted_at IS NULL"]
     params: list[str] = []
 
     if search_name:
@@ -544,7 +550,7 @@ def fetch_name_suggestions(db: Any, q: str, limit: int = 10) -> list[str]:
         """
         SELECT DISTINCT TOP (?) name
         FROM dbo.agency_members
-        WHERE name IS NOT NULL AND name LIKE ?
+        WHERE deleted_at IS NULL AND name IS NOT NULL AND name LIKE ?
         ORDER BY name
         """,
         limit,
@@ -560,7 +566,7 @@ def fetch_rank_options(db: Any) -> list[str]:
         """
         SELECT DISTINCT rank
         FROM dbo.agency_members
-        WHERE rank IS NOT NULL AND LTRIM(RTRIM(rank)) <> ''
+        WHERE deleted_at IS NULL AND rank IS NOT NULL AND LTRIM(RTRIM(rank)) <> ''
         ORDER BY rank
         """
     )
@@ -569,7 +575,7 @@ def fetch_rank_options(db: Any) -> list[str]:
 
 def fetch_divisions(db: Any) -> list[str]:
     cursor = db.cursor()
-    cursor.execute("SELECT DISTINCT division FROM dbo.agency_members WHERE division IS NOT NULL AND LTRIM(RTRIM(division)) <> '' ORDER BY division")
+    cursor.execute("SELECT DISTINCT division FROM dbo.agency_members WHERE deleted_at IS NULL AND division IS NOT NULL AND LTRIM(RTRIM(division)) <> '' ORDER BY division")
     raw = [row[0] for row in cursor.fetchall()]
     mapped = {display_division(v) for v in raw if v}
     return sorted(mapped)
@@ -583,9 +589,9 @@ def fetch_divisions(db: Any) -> list[str]:
 def name_suggestions():
     q = request.args.get("q", "")
     try:
-        db = get_db()
-        names = fetch_name_suggestions(db, q)
-        db.close()
+        with closing(get_db()) as db:
+            initialize_database(db)
+            names = fetch_name_suggestions(db, q)
         return jsonify({"suggestions": names})
     except Exception as exc:
         return jsonify({"suggestions": [], "error": str(exc)}), 500
@@ -594,11 +600,12 @@ def name_suggestions():
 def edit_member(employee_id):
     columns = [field for field, _, _ in MEMBER_FIELDS]
     with closing(get_db()) as db:
+        initialize_database(db)
         cursor = db.cursor()
         record = cursor.execute(
             f"""
             SELECT {', '.join(columns)}, CONVERT(varchar(33), imported_at, 126)
-            FROM dbo.agency_members WHERE employee_id = ?
+            FROM dbo.agency_members WHERE employee_id = ? AND deleted_at IS NULL
             """,
             employee_id,
         ).fetchone()
@@ -621,7 +628,7 @@ def edit_member(employee_id):
                 cursor.execute(
                     f"""
                     UPDATE dbo.agency_members SET {assignments}, imported_at = SYSUTCDATETIME()
-                    WHERE employee_id = ? AND CONVERT(varchar(33), imported_at, 126) = ?
+                    WHERE employee_id = ? AND deleted_at IS NULL AND CONVERT(varchar(33), imported_at, 126) = ?
                     """,
                     *(values[field] for field in columns), employee_id, request.form.get("revision", ""),
                 )
@@ -639,6 +646,25 @@ def edit_member(employee_id):
         "edit_member.html", employee_id=employee_id, fields=MEMBER_FIELDS,
         values=values, options=options, error=error, revision=revision,
     ), status
+
+
+@app.post("/personnel/<employee_id>/delete")
+def delete_member(employee_id):
+    if not is_admin():
+        abort(403)
+
+    with closing(get_db()) as db:
+        initialize_database(db)
+        cursor = db.cursor()
+        cursor.execute("""
+            UPDATE dbo.agency_members SET deleted_at = SYSUTCDATETIME()
+            WHERE employee_id = ? AND deleted_at IS NULL
+        """, employee_id)
+        removed = cursor.rowcount == 1
+        db.commit()
+
+    flash("Person removed from Personnel." if removed else "Person is already absent from Personnel.")
+    return redirect(url_for("index"), code=303)
 
 
 @app.post("/approve")
@@ -725,7 +751,7 @@ def inventory_page():
             if can_edit():
                 roster = db.cursor().execute("""
                     SELECT employee_id, name, division FROM dbo.agency_members
-                    WHERE NULLIF(LTRIM(RTRIM(name)), '') IS NOT NULL
+                    WHERE deleted_at IS NULL AND NULLIF(LTRIM(RTRIM(name)), '') IS NOT NULL
                       AND COALESCE(status, '') <> 'Inactive'
                     ORDER BY name, employee_id
                 """).fetchall()
@@ -733,7 +759,7 @@ def inventory_page():
             if can_edit() and area == "quartermaster":
                 quartermaster_roster = db.cursor().execute("""
                     SELECT employee_id, name, division, status
-                    FROM dbo.agency_members ORDER BY name, employee_id
+                    FROM dbo.agency_members WHERE deleted_at IS NULL ORDER BY name, employee_id
                 """).fetchall()
             history = inventory.fetch_history(db, "device_id", area)
             imported_details = tech_import.workbook_details(db) if area == "technology-center" else {}
