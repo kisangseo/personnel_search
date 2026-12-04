@@ -658,12 +658,17 @@ def delete_member(employee_id):
         cursor = db.cursor()
         cursor.execute("""
             UPDATE dbo.agency_members SET deleted_at = SYSUTCDATETIME()
+            OUTPUT inserted.name
             WHERE employee_id = ? AND deleted_at IS NULL
         """, employee_id)
-        removed = cursor.rowcount == 1
+        removed = cursor.fetchall()
         db.commit()
 
-    flash("Person removed from Personnel." if removed else "Person is already absent from Personnel.")
+    if removed:
+        name = (removed[0][0] or "").strip() or f"Employee {employee_id}"
+        flash(f"{name} was removed from Personnel.")
+    else:
+        flash("Person is already absent from Personnel.")
     return redirect(url_for("index"), code=303)
 
 
