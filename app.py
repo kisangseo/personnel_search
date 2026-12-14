@@ -803,6 +803,7 @@ def inventory_page():
     stock_groups = inventory.group_stock(available_devices)
     other_devices = [device for device in devices if device.device_id not in stock_ids]
     messages = {"added": "Device added.", "issued": "Device issued.", "returned": "Device returned.", "reassigned": "Assignment changed."}
+    messages["added-issued"] = "Device added and assigned."
     messages["details-saved"] = "Device details saved."
     return render_template(
         "inventory.html", area=area, areas=inventory.AREAS, devices=devices, roster=roster, history=history,
@@ -879,6 +880,12 @@ def change_inventory(action):
     try:
         with closing(get_db()) as db:
             initialize_inventory(db)
+            assign_new = action == "add" and request.form.get("assign_now") == "1"
+            if assign_new or action in {"issue", "reassign"}:
+                recipient_id = request.form.get("recipient_id", "").strip()
+                issuer_id = request.form.get("issuer_id", "").strip()
+                if not recipient_id or not issuer_id or max(len(recipient_id), len(issuer_id)) > 50:
+                    raise ValueError("Select a valid recipient and issuer from the personnel roster.")
             if action == "add":
                 name = request.form.get("device_name", "").strip()
                 serial = request.form.get("serial_number", "").strip()
@@ -893,7 +900,11 @@ def change_inventory(action):
                 if device_status not in inventory.DEVICE_STATUSES:
                     raise ValueError("Select a valid device status.")
                 notes = request.form.get("notes", "").strip()
-                inventory.add_device(db, area, name, serial, warranty_expiration, device_status, notes)
+                if assign_new and device_status != "Active":
+                    raise ValueError("Only active devices can be assigned.")
+                device_id = inventory.add_device(db, area, name, serial, warranty_expiration, device_status, notes)
+                if assign_new:
+                    inventory.issue_device(db, area, device_id, recipient_id, issuer_id)
             else:
                 device_id = request.form.get("device_id", type=int)
                 if not device_id or not 0 < device_id <= 2147483647:
@@ -911,10 +922,6 @@ def change_inventory(action):
                         db, device_id, location, request.form.get("assignee") == "unassigned", assignment_id
                     )
                 elif action in {"issue", "reassign"}:
-                    recipient_id = request.form.get("recipient_id", "").strip()
-                    issuer_id = request.form.get("issuer_id", "").strip()
-                    if not recipient_id or not issuer_id or max(len(recipient_id), len(issuer_id)) > 50:
-                        raise ValueError("Select a valid recipient and issuer from the personnel roster.")
                     if action == "reassign" and request.form.get("assignment_id"):
                         assignment_id = request.form.get("assignment_id", type=int)
                         if not assignment_id or not 0 < assignment_id <= 2147483647:
@@ -943,7 +950,7 @@ def change_inventory(action):
         return render_template("inventory.html", area=area, areas=inventory.AREAS, error="The inventory update could not be completed."), 503
 
     result = {"add": "added", "issue": "issued", "return": "returned", "reassign": "reassigned", "details": "details-saved"}[action]
-    return redirect(url_for("inventory_page", area=area, result=result), code=303)
+    return redirect(url_for("inventory_page", area=area, result="added-issued" if assign_new else result), code=303)
 
 
 @app.route("/", methods=["GET", "POST"])
