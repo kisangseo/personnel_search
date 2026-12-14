@@ -172,6 +172,10 @@
               </details>
             {% endif %}
             <h3>Issued equipment</h3>
+            {% if can_edit and m.status != 'Inactive' %}
+              <a class="button" href="{{ url_for('inventory_page', area='technology-center') }}#assign={{ m.employee_id|urlencode }}">Assign technology</a>
+              <a class="button" href="{{ url_for('inventory_page', area='quartermaster') }}#assign={{ m.employee_id|urlencode }}">Assign Quartermaster items</a>
+            {% endif %}
             {% if equipment_history is none %}
               <p>Equipment history is temporarily unavailable.</p>
             {% else %}
