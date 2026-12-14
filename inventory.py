@@ -73,11 +73,12 @@ DEVICE_STATUSES = ("Active", "Inactive")
 
 
 def add_device(db, area, name, serial, warranty_expiration=None, device_status="Active", notes=""):
-    db.cursor().execute("""
+    return db.cursor().execute("""
         INSERT INTO dbo.inventory_devices
             (inventory_area, device_name, serial_number, warranty_expiration, device_status, notes)
+        OUTPUT INSERTED.device_id
         VALUES (?, ?, ?, ?, ?, ?)
-    """, area, name, serial, warranty_expiration, device_status, notes or None)
+    """, area, name, serial, warranty_expiration, device_status, notes or None).fetchone()[0]
 
 
 ISSUER_NAMES = ("Kisang Kevin Seo", "Brandyn Bard", "Mykell Sewell")
