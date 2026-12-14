@@ -188,3 +188,9 @@ details > .table-scroll { margin-top: .4rem; }
 .workbook-detail { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .2rem .6rem; }
 .workbook-detail dt { font-weight: 650; }
 .workbook-detail dd { margin: 0; overflow-wrap: anywhere; }
+
+#device-actions [hidden], #assignment-context[hidden] { display: none; }
+#device-actions label { flex-basis: 14rem; }
+#device-actions select, .stock-row-form select { width: 100%; min-width: 0; }
+#device-actions { scroll-margin-top: 1rem; }
+.stock-row-actions button:disabled { opacity: .5; cursor: not-allowed; }
