@@ -24,6 +24,7 @@ if (editor) {
     const action = button.dataset.stockAction;
     const assigning = action === 'assign';
     form.reset();
+    form.elements.quantity.max = assigning ? button.dataset.available : '2147483647';
     form.elements.variant_id.value = button.closest('[data-stock-variant]').dataset.stockVariant;
     form.elements.action.value = action;
     recipientField.hidden = !assigning;
@@ -32,7 +33,9 @@ if (editor) {
     submit.textContent = assigning ? 'Assign' : 'Add stock';
     button.closest('td').append(editor);
     editor.hidden = false;
-    (assigning ? recipient : form.elements.quantity).focus();
+    const target = assigning ? recipientField.querySelector('input') || recipient : form.elements.quantity;
+    target.focus();
+    target.select?.();
   });
 
   form.querySelector('[data-stock-cancel]').addEventListener('click', () => {

@@ -29,7 +29,7 @@
         <input type="hidden" name="category" value="{{ catalog_category }}">
         <input type="hidden" name="variant_id">
         <input type="hidden" name="action">
-        <label>Quantity <input type="number" name="quantity" min="1" max="2147483647" step="1" required></label>
+        <label>Quantity <input type="number" name="quantity" value="1" min="1" max="2147483647" step="1" required></label>
         <label data-stock-recipient hidden>Assign to
           <select name="recipient_id" disabled>
             <option value="">Select a person</option>
@@ -44,7 +44,7 @@
     </div>
   {% endif %}
   {% for category, items in catalog_items|groupby('category') %}
-    <details class="catalog-group"{% if catalog_query or catalog_category %} open{% endif %}>
+    <details data-search-group class="catalog-group"{% if catalog_query or catalog_category %} open{% endif %}>
       <summary>{{ category }} <span>({{ items|length }})</span></summary>
       <div class="table-scroll">
         <table class="catalog-variants">
@@ -52,7 +52,7 @@
             <tr><th scope="col">Item</th><th scope="col">Size or variant</th><th scope="col">In stock</th>{% if can_edit %}<th scope="col">Actions</th>{% endif %}</tr>
           </thead>
           {% for item in items %}
-          <tbody>
+          <tbody data-inventory-item="{{ item.name }} {{ category }}">
             {% for variant in item.variants %}
               {% set variant_id = variant.source[0] %}
               {% set on_hand = stock.get(variant_id, 0) %}
@@ -64,7 +64,7 @@
                   <td>
                     <div class="stock-row-actions">
                       <button type="button" aria-controls="stock-editor" aria-expanded="false" data-stock-action="add">Add</button>
-                      <button type="button" aria-controls="stock-editor" aria-expanded="false" data-stock-action="assign">Assign</button>
+                      <button type="button" aria-controls="stock-editor" aria-expanded="false" data-stock-action="assign" data-available="{{ on_hand }}"{% if on_hand <= 0 %} disabled title="Add stock before assigning"{% endif %}>Assign</button>
                     </div>
                     {% if stock_variant == variant_id %}
                       {% if stock_error %}<p class="notice error stock-row-feedback" role="alert">{{ stock_error }}</p>{% endif %}
@@ -82,7 +82,7 @@
   {% else %}
     <p class="empty">No matching catalog items.</p>
   {% endfor %}
-  <details class="catalog-group">
+  <details data-search-group class="catalog-group">
     <summary>Current assignments ({{ quartermaster_issued|length }})</summary>
     {% if quartermaster_issued %}
       <div class="table-scroll">
@@ -90,7 +90,7 @@
           <thead><tr><th scope="col">Item</th><th scope="col">Assigned to</th><th scope="col">Quantity</th><th scope="col">Date</th>{% if can_edit %}<th scope="col">Action</th>{% endif %}</tr></thead>
           <tbody>
             {% for entry in quartermaster_issued %}
-              <tr>
+              <tr data-inventory-item="{{ entry.device_name }} {{ entry.recipient }}">
                 <td>{{ entry.device_name }}</td><td>{{ entry.recipient }}</td>
                 <td>{{ entry.quantity }}</td><td>{{ entry.issue_date }}</td>
                 {% if can_edit %}

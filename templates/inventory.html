@@ -75,7 +75,16 @@
     <a href="{{ url_for('inventory_page', area=area) }}">Back to Inventory</a>
   {% else %}
     {% if message %}<p class="notice" role="status">{{ message }}</p>{% endif %}
+    {% if can_edit %}<p id="assignment-context" class="notice" hidden></p>{% endif %}
+    <div class="panel form-row" role="search" aria-label="Inventory">
+      <label>Search {{ areas.get(area, 'inventory') }}
+        <input type="search" id="inventory-search" placeholder="Assigned person, serial number or item name" autocomplete="off">
+      </label>
+      <button type="button" id="clear-inventory">Clear search</button>
+      <span id="inventory-results" role="status"></span>
+    </div>
     {% if catalog %}
+      {% if can_edit %}<a href="#device-actions">Jump to serialized devices</a>{% endif %}
       {% include "quartermaster_catalog.html" %}
       <h2>Serialized inventory</h2>
     {% endif %}
@@ -86,11 +95,33 @@
     </dl>
 
     {% if can_edit %}
-    <section class="panel">
-      <h2>Add device</h2>
-      <form class="form-row" method="post" action="{{ url_for('change_inventory', action='add', area=area) }}">
+    <section class="panel" id="device-actions">
+      <h2>Device actions</h2>
+      <form class="form-row" method="post" action="{{ url_for('change_inventory', action='add', area=area) }}"
+            data-issue-url="{{ url_for('change_inventory', action='issue', area=area) }}">
         <input type="hidden" name="csrf_token" value="{{ session.csrf_token }}">
-        <label>Item name <input name="device_name" maxlength="200" required></label>
+        {% if roster and issuers %}
+          <label>Action
+            <select id="device-mode">
+              <option value="add">Add to stock</option>
+              <option value="both">Add &amp; assign</option>
+              {% if stock_groups %}<option value="issue">Assign from stock</option>{% endif %}
+            </select>
+          </label>
+          <input type="hidden" name="assign_now" value="1" disabled>
+          <label id="stock-choice" hidden>Available device
+            <select name="device_id" required disabled>
+              <option value="">Choose a device</option>
+              {% for group in stock_groups %}{% for unit in group %}
+                <option value="{{ unit.device_id }}">{{ unit.device_name }} · {{ unit.serial_number }}</option>
+              {% endfor %}{% endfor %}
+            </select>
+          </label>
+        {% endif %}
+        <datalist id="device-names">
+          {% for name in devices|map(attribute='device_name')|unique %}<option value="{{ name }}"></option>{% endfor %}
+        </datalist>
+        <label>Item name <input name="device_name" list="device-names" maxlength="200" required></label>
         <label>Serial number <input name="serial_number" maxlength="150" required></label>
         <label>Warranty expiration <input type="date" name="warranty_expiration"></label>
         <label>Status
@@ -99,6 +130,7 @@
           </select>
         </label>
         <label>Notes <textarea name="notes" rows="2"></textarea></label>
+        {% if roster and issuers %}{{ assignment_fields(roster, issuers, 'Assign to') }}{% endif %}
         <button class="primary" type="submit">Add device</button>
       </form>
     </section>
@@ -124,7 +156,7 @@
           <tbody>
             {% for group in stock_groups %}
               {% set form_id = 'issue-stock-' ~ group[0].device_id %}
-              <tr>
+              <tr data-inventory-item="{{ group[0].device_name }} Unassigned">
                 <td>{{ group[0].device_name }}</td>
                 <td>
                   <select data-stock-serial aria-label="Serial number for {{ group[0].device_name }}"{% if can_edit and roster and issuers %} name="device_id" form="{{ form_id }}" required{% endif %}>
@@ -171,7 +203,8 @@
               {% set imported = imported_details.get(device.device_id) %}
               {% set workbook_assignees = imported.workbook_assignees if imported and not imported.inactive else [] %}
               {% set last_return = entries|selectattr('return_date')|map(attribute='return_date')|max if entries|selectattr('return_date')|list else none %}
-              <tr>
+              {% set assigned_to = (current.recipient or current.employee_id) if current else (workbook_assignees|join(', ') or 'Unassigned') %}
+              <tr data-inventory-item="{{ device.device_name }} {{ device.serial_number }} {{ assigned_to }}">
                 <td>
                   {{ device.device_name }}
                   {% if area == "technology-center" %}
@@ -193,7 +226,7 @@
                   {% elif workbook_assignees %}<span class="stock-status issued">Issued</span>
                   {% else %}<span class="stock-status inactive">Outside Tech Center</span>{% endif %}
                 </td>
-                <td>{{ (current.recipient or current.employee_id) if current else (workbook_assignees|join(', ') or 'Unassigned') }}</td>
+                <td>{{ assigned_to }}</td>
                 <td>{{ last_return or '—' }}</td>
                 <td>
                   {% if entries %}
@@ -238,6 +271,169 @@
     </section>
   {% endif %}
   <script>
+    function setupInventorySearch(input) {
+      const summary = document.getElementById('inventory-results');
+      const normalize = value => value.toLowerCase().replace(/,/g, ' ').trim();
+      const groups = [...document.querySelectorAll('.catalog-group[data-search-group]')];
+      const rows = [...document.querySelectorAll('[data-inventory-item]')].map(row => {
+        const serial = row.querySelector('[data-stock-serial]');
+        const label = normalize(row.dataset.inventoryItem);
+        const units = serial && [...serial.options].slice(1).map(option => ({
+          option,
+          details: document.getElementById('stock-details-' + option.value),
+          label: label + ' ' + normalize(option.text)
+        }));
+        return {row, label, serial, units};
+      });
+      const priorOpen = new Map();
+      function filterInventory() {
+        const query = normalize(input.value);
+        const terms = query.split(/\s+/);
+        const matches = label => terms.every(term => label.includes(term));
+        let count = 0;
+        for (const {row, label, serial, units} of rows) {
+          if (!serial) {
+            row.hidden = !matches(label);
+            if (!row.hidden) count++;
+            continue;
+          }
+          let visible = 0;
+          let firstMatch = '';
+          for (const {option, details, label: unitLabel} of units) {
+            const show = matches(unitLabel);
+            option.hidden = option.disabled = details.hidden = !show;
+            if (!show && option.selected) serial.value = '';
+            if (show) {
+              visible++;
+              if (!firstMatch) firstMatch = option.text;
+            }
+          }
+          const history = row.querySelector('details');
+          if (visible && !matches(label)) {
+            if (!priorOpen.has(history)) priorOpen.set(history, history.open);
+            history.open = true;
+          } else if (priorOpen.has(history)) {
+            history.open = priorOpen.get(history);
+            priorOpen.delete(history);
+          }
+          row.hidden = !visible;
+          count += visible;
+          row.querySelector('.stock-status').textContent = 'In stock · ' + visible;
+          // Show a single match without selecting a device for issuance.
+          serial.options[0].text = query && visible === 1 ? firstMatch + ' — select' : 'Select a serial number';
+        }
+        for (const group of groups) {
+          if (query) {
+            if (!priorOpen.has(group)) priorOpen.set(group, group.open);
+            group.hidden = !group.querySelector('[data-inventory-item]:not([hidden])');
+            group.open = !group.hidden;
+          } else {
+            group.hidden = false;
+            if (priorOpen.has(group)) group.open = priorOpen.get(group);
+          }
+        }
+        if (!query) priorOpen.clear();
+        summary.textContent = !query ? '' : count ? count + (count === 1 ? ' match' : ' matches') : 'No matches in this tab.';
+      }
+      input.addEventListener('input', filterInventory);
+      document.getElementById('clear-inventory').addEventListener('click', () => {
+        input.value = '';
+        filterInventory();
+        input.focus();
+      });
+      filterInventory();
+    }
+    const inventorySearch = document.getElementById('inventory-search');
+    if (inventorySearch) setupInventorySearch(inventorySearch);
+    // Keep native selects as the source of IDs submitted to the server.
+    function searchable(select, placeholder) {
+      const options = Array.from(select.options);
+      const search = document.createElement('input');
+      search.type = 'search';
+      search.placeholder = placeholder;
+      search.setAttribute('aria-label', placeholder);
+      select.before(search);
+      select.setAttribute('aria-label', options[0].text);
+      function filter() {
+        const terms = search.value.toLowerCase().trim().split(/\s+/);
+        const matches = options.slice(1).filter(option => {
+          const label = option.text.toLowerCase();
+          return terms.every(term => label.includes(term));
+        });
+        select.replaceChildren(options[0], ...matches);
+        select.selectedIndex = matches.length === 1 ? 1 : 0;
+      }
+      search.addEventListener('input', filter);
+      search.addEventListener('keydown', event => {
+        if (event.key === 'Enter') {
+          event.preventDefault();
+          select.focus();
+        }
+      });
+      select.form.addEventListener('reset', () => select.replaceChildren(...options));
+    }
+
+    const mode = document.getElementById('device-mode');
+    const person = document.querySelector('#device-actions select[name="recipient_id"]');
+    const catalogPerson = document.querySelector('#stock-editor select[name="recipient_id"]');
+    const requested = new URLSearchParams(location.hash.slice(1)).get('assign');
+    const context = document.getElementById('assignment-context');
+    if (requested && context) {
+      const primary = catalogPerson || person;
+      const match = select => select && Array.from(select.options).find(o => o.value === requested);
+      const employee = match(primary);
+      if (employee) {
+        for (const field of [person, catalogPerson]) {
+          const option = match(field);
+          if (option) option.defaultSelected = true;
+        }
+        context.textContent = 'Default recipient: ' + employee.text + ' · ';
+        const clear = document.createElement('a');
+        clear.href = location.pathname + location.search;
+        clear.addEventListener("click", event => {
+          event.preventDefault();
+          history.replaceState(null, "", clear.href);
+          location.reload();
+        });
+        clear.textContent = 'Clear';
+        context.append(clear);
+        if (mode) mode.value = mode.querySelector('[value="issue"]') ? 'issue' : 'both';
+        const filters = document.querySelector('.catalog-filter');
+        if (filters) filters.action = location.pathname + location.hash;
+      } else {
+        context.textContent = 'This person is unavailable. Choose another recipient.';
+      }
+      context.hidden = false;
+    }
+    if (catalogPerson) searchable(catalogPerson, 'Find by name, division or ID');
+    if (mode) {
+      const form = mode.form;
+      const fields = form.elements;
+      const addUrl = form.action;
+      searchable(fields.device_id, 'Find by item or serial');
+      searchable(person, 'Find by name or ID');
+      function show(field, visible) {
+        const label = field.closest('label');
+        label.hidden = !visible;
+        for (const control of label.querySelectorAll('input, textarea, select')) control.disabled = !visible;
+      }
+      function updateMode() {
+        const issue = mode.value === 'issue';
+        const both = mode.value === 'both';
+        form.action = issue ? form.dataset.issueUrl : addUrl;
+        fields.assign_now.disabled = !both;
+        show(fields.device_id, issue);
+        for (const key of ['device_name', 'serial_number', 'warranty_expiration', 'notes']) {
+          show(fields[key], !issue);
+        }
+        show(fields.device_status, mode.value === 'add');
+        show(person, mode.value !== 'add');
+        show(fields.issuer_id, mode.value !== 'add');
+        form.querySelector('button').textContent = issue ? 'Assign device' : both ? 'Add & assign' : 'Add device';
+      }
+      mode.addEventListener('change', updateMode);
+      updateMode();
+    }
     for (const serial of document.querySelectorAll('[data-stock-serial]')) {
       serial.addEventListener('change', () => {
         const details = document.getElementById('stock-details-' + serial.value);
