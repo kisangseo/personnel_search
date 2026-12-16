@@ -76,6 +76,13 @@
   {% else %}
     {% if message %}<p class="notice" role="status">{{ message }}</p>{% endif %}
     {% if can_edit %}<p id="assignment-context" class="notice" hidden></p>{% endif %}
+    <div class="panel form-row" role="search" aria-label="Inventory">
+      <label>Search {{ areas.get(area, 'inventory') }}
+        <input type="search" id="inventory-search" placeholder="Assigned person, serial number or item name" autocomplete="off">
+      </label>
+      <button type="button" id="clear-inventory">Clear search</button>
+      <span id="inventory-results" role="status"></span>
+    </div>
     {% if catalog %}
       {% if can_edit %}<a href="#device-actions">Jump to serialized devices</a>{% endif %}
       {% include "quartermaster_catalog.html" %}
@@ -149,7 +156,7 @@
           <tbody>
             {% for group in stock_groups %}
               {% set form_id = 'issue-stock-' ~ group[0].device_id %}
-              <tr>
+              <tr data-inventory-item="{{ group[0].device_name }} Unassigned">
                 <td>{{ group[0].device_name }}</td>
                 <td>
                   <select data-stock-serial aria-label="Serial number for {{ group[0].device_name }}"{% if can_edit and roster and issuers %} name="device_id" form="{{ form_id }}" required{% endif %}>
@@ -196,7 +203,8 @@
               {% set imported = imported_details.get(device.device_id) %}
               {% set workbook_assignees = imported.workbook_assignees if imported and not imported.inactive else [] %}
               {% set last_return = entries|selectattr('return_date')|map(attribute='return_date')|max if entries|selectattr('return_date')|list else none %}
-              <tr>
+              {% set assigned_to = (current.recipient or current.employee_id) if current else (workbook_assignees|join(', ') or 'Unassigned') %}
+              <tr data-inventory-item="{{ device.device_name }} {{ device.serial_number }} {{ assigned_to }}">
                 <td>
                   {{ device.device_name }}
                   {% if area == "technology-center" %}
@@ -218,7 +226,7 @@
                   {% elif workbook_assignees %}<span class="stock-status issued">Issued</span>
                   {% else %}<span class="stock-status inactive">Outside Tech Center</span>{% endif %}
                 </td>
-                <td>{{ (current.recipient or current.employee_id) if current else (workbook_assignees|join(', ') or 'Unassigned') }}</td>
+                <td>{{ assigned_to }}</td>
                 <td>{{ last_return or '—' }}</td>
                 <td>
                   {% if entries %}
@@ -263,6 +271,80 @@
     </section>
   {% endif %}
   <script>
+    function setupInventorySearch(input) {
+      const summary = document.getElementById('inventory-results');
+      const normalize = value => value.toLowerCase().replace(/,/g, ' ').trim();
+      const groups = [...document.querySelectorAll('.catalog-group[data-search-group]')];
+      const rows = [...document.querySelectorAll('[data-inventory-item]')].map(row => {
+        const serial = row.querySelector('[data-stock-serial]');
+        const label = normalize(row.dataset.inventoryItem);
+        const units = serial && [...serial.options].slice(1).map(option => ({
+          option,
+          details: document.getElementById('stock-details-' + option.value),
+          label: label + ' ' + normalize(option.text)
+        }));
+        return {row, label, serial, units};
+      });
+      const priorOpen = new Map();
+      function filterInventory() {
+        const query = normalize(input.value);
+        const terms = query.split(/\s+/);
+        const matches = label => terms.every(term => label.includes(term));
+        let count = 0;
+        for (const {row, label, serial, units} of rows) {
+          if (!serial) {
+            row.hidden = !matches(label);
+            if (!row.hidden) count++;
+            continue;
+          }
+          let visible = 0;
+          let firstMatch = '';
+          for (const {option, details, label: unitLabel} of units) {
+            const show = matches(unitLabel);
+            option.hidden = option.disabled = details.hidden = !show;
+            if (!show && option.selected) serial.value = '';
+            if (show) {
+              visible++;
+              if (!firstMatch) firstMatch = option.text;
+            }
+          }
+          const history = row.querySelector('details');
+          if (visible && !matches(label)) {
+            if (!priorOpen.has(history)) priorOpen.set(history, history.open);
+            history.open = true;
+          } else if (priorOpen.has(history)) {
+            history.open = priorOpen.get(history);
+            priorOpen.delete(history);
+          }
+          row.hidden = !visible;
+          count += visible;
+          row.querySelector('.stock-status').textContent = 'In stock · ' + visible;
+          // Show a single match without selecting a device for issuance.
+          serial.options[0].text = query && visible === 1 ? firstMatch + ' — select' : 'Select a serial number';
+        }
+        for (const group of groups) {
+          if (query) {
+            if (!priorOpen.has(group)) priorOpen.set(group, group.open);
+            group.hidden = !group.querySelector('[data-inventory-item]:not([hidden])');
+            group.open = !group.hidden;
+          } else {
+            group.hidden = false;
+            if (priorOpen.has(group)) group.open = priorOpen.get(group);
+          }
+        }
+        if (!query) priorOpen.clear();
+        summary.textContent = !query ? '' : count ? count + (count === 1 ? ' match' : ' matches') : 'No matches in this tab.';
+      }
+      input.addEventListener('input', filterInventory);
+      document.getElementById('clear-inventory').addEventListener('click', () => {
+        input.value = '';
+        filterInventory();
+        input.focus();
+      });
+      filterInventory();
+    }
+    const inventorySearch = document.getElementById('inventory-search');
+    if (inventorySearch) setupInventorySearch(inventorySearch);
     // Keep native selects as the source of IDs submitted to the server.
     function searchable(select, placeholder) {
       const options = Array.from(select.options);
